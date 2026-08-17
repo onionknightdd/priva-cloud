@@ -14,6 +14,7 @@ import {
   AXIS_STYLE, resolveVar, useThemeKey,
 } from '@shared/components/admin/charts/ChartTheme'
 import useUserDataStore from '../../stores/userDataStore'
+import { getUserDisplayName } from '../../utils/userIdentity'
 
 function formatNumber(value) {
   const number = Number(value) || 0
@@ -602,12 +603,13 @@ export function UsageStatsOverviewTitle() {
   const user = useAuthStore((state) => state.user)
 
   if (!user) return null
+  const displayName = getUserDisplayName(user)
 
   return (
     <div className="flex items-center gap-2 min-w-0">
       <Sparkles size={16} strokeWidth={1.5} style={{ color: 'var(--orange)', flexShrink: 0 }} />
       <span className="truncate" style={{ color: 'var(--text-primary)', fontSize: 16, fontWeight: 700 }}>
-        {t('chat.usage.title', { name: user.username })}
+        {t('chat.usage.title', { name: displayName })}
       </span>
     </div>
   )
@@ -667,6 +669,7 @@ export default function UsageStatsOverview({ showTitle = true, workspaceStats, w
   }
 
   const data = overview || {}
+  const displayName = getUserDisplayName(user)
   const all = data.stats?.all || {}
   const heatmap = data.heatmap || []
   const peakDailyTokens = heatmap.reduce((peak, cell) => Math.max(peak, Number(cell.count) || 0), 0)
@@ -706,10 +709,10 @@ export default function UsageStatsOverview({ showTitle = true, workspaceStats, w
               lineHeight: 1,
             }}
           >
-            {initials(user.username)}
+            {initials(displayName)}
           </div>
           <div style={{ color: 'var(--text-primary)', fontSize: 16, fontWeight: 700, lineHeight: 1.25 }}>
-            {user.username}
+            {displayName}
           </div>
           <div style={{ color: 'var(--text-secondary)', fontSize: 11, lineHeight: 1.3 }}>
             @{user.username}

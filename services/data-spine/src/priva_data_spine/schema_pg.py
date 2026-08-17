@@ -23,6 +23,7 @@ DDL: tuple[str, ...] = (
     CREATE TABLE IF NOT EXISTS account (
       account_id     TEXT PRIMARY KEY,
       username       TEXT NOT NULL,
+      display_name   TEXT,
       password_hash  TEXT NOT NULL,
       api_key        TEXT,
       api_key_lookup TEXT,
@@ -265,6 +266,7 @@ DDL: tuple[str, ...] = (
 # schema._MIGRATIONS). PG has native ADD COLUMN IF NOT EXISTS, so no table_info
 # probing is needed.
 _MIGRATIONS: tuple[str, ...] = (
+    "ALTER TABLE account ADD COLUMN IF NOT EXISTS display_name TEXT",
     "ALTER TABLE account ADD COLUMN IF NOT EXISTS agent_runner_type TEXT NOT NULL "
     "DEFAULT 'auto_scale' CHECK (agent_runner_type IN ('auto_scale','persistent'))",
     "ALTER TABLE hook_policy ADD COLUMN IF NOT EXISTS enforced_events TEXT NOT NULL DEFAULT '[]'",
@@ -294,6 +296,17 @@ _MIGRATIONS: tuple[str, ...] = (
     # The runner image moved out of runner_defaults: the operator's deployment
     # settings are the authority (AgentTenant spec.image = per-account override).
     "ALTER TABLE runner_defaults DROP COLUMN IF EXISTS runner_image",
+    # Recover display names discarded by the old registration approval path,
+    # then establish username as the stable fallback for every other account.
+    "UPDATE account SET display_name = recovered.display_name FROM ("
+    "SELECT DISTINCT ON (username) username, display_name "
+    "FROM pending_registration WHERE status = 'approved' "
+    "AND display_name IS NOT NULL AND btrim(display_name) <> '' "
+    "ORDER BY username, updated_at DESC"
+    ") AS recovered WHERE account.username = recovered.username "
+    "AND (account.display_name IS NULL OR btrim(account.display_name) = '')",
+    "UPDATE account SET display_name = username "
+    "WHERE display_name IS NULL OR btrim(display_name) = ''",
     # One-time backfill, safe every boot: pre-migration rows carry enforced=1
     # with an empty enforced_events; the service keeps enforced derived from
     # enforced_events afterwards, so this WHERE never matches again.

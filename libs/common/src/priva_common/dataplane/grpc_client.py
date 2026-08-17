@@ -106,13 +106,14 @@ def build_grpc_client(settings: "Settings") -> DataplaneClient:
             return [cv.user_from_pb(a) for a in self._s.List(common_pb2.Empty()).accounts]
 
         def create(self, username, password="", role="user", agent_runner_type="auto_scale",
-                   password_hash=None):
+                   password_hash=None, display_name=None):
             try:
                 return cv.user_from_pb(
                     self._s.Create(account_pb2.CreateAccountRequest(
                         username=username, password=password, role=role,
                         agent_runner_type=agent_runner_type or "auto_scale",
-                        password_hash=password_hash or ""))
+                        password_hash=password_hash or "",
+                        display_name=display_name or ""))
                 )
             except grpc.RpcError as exc:
                 if exc.code() == grpc.StatusCode.ALREADY_EXISTS:
@@ -120,7 +121,8 @@ def build_grpc_client(settings: "Settings") -> DataplaneClient:
                 raise
 
         def update(self, account_id, *, password=None, role=None, api_key=UNSET,
-                   status=None, agent_runner_type=None, feishu_user_id=UNSET, feishu_display_name=UNSET):
+                   status=None, agent_runner_type=None, display_name=UNSET,
+                   feishu_user_id=UNSET, feishu_display_name=UNSET):
             req = account_pb2.UpdateAccountRequest(account_id=account_id)
             mask: list[str] = []
             if password is not None:
@@ -135,6 +137,9 @@ def build_grpc_client(settings: "Settings") -> DataplaneClient:
             if agent_runner_type is not None:
                 req.agent_runner_type = agent_runner_type
                 mask.append("agent_runner_type")
+            if display_name is not UNSET:
+                req.display_name = display_name or ""
+                mask.append("display_name")
             if api_key is not UNSET:
                 req.api_key = api_key or ""  # "" => clear
                 mask.append("api_key")

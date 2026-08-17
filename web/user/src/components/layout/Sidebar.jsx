@@ -14,6 +14,7 @@ import useSidebarStore from '../../stores/sidebarStore'
 import useUiStore from '@shared/stores/uiStore'
 import useSplitStore from '../../stores/splitStore'
 import useAuthStore from '@shared/stores/authStore'
+import { getUserDisplayName } from '../../utils/userIdentity'
 import useUserDataStore from '../../stores/userDataStore'
 import useSessionStatusStore from '../../stores/sessionStatusStore'
 import {
@@ -2146,7 +2147,7 @@ export default function Sidebar() {
           <div className="flex items-center gap-2 min-w-0">
             {authUser && (
               <span className="truncate" style={{ color: 'var(--text-secondary)', fontSize: 13, minWidth: 0 }}>
-                {authUser.username}
+                {getUserDisplayName(authUser)}
               </span>
             )}
             <button

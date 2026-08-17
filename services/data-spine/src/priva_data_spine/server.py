@@ -66,6 +66,7 @@ def _acct_pb(u) -> account_pb2.Account:
     return account_pb2.Account(
         account_id=u.account_id or "",
         username=u.username,
+        display_name=u.display_name or u.username,
         role=u.role,
         status=u.status,
         api_key=u.api_key or "",
@@ -250,6 +251,7 @@ class _AccountServicer(account_pb2_grpc.AccountServiceServicer):
                 request.role or "user",
                 agent_runner_type=request.agent_runner_type or "auto_scale",
                 password_hash=request.password_hash or None,
+                display_name=request.display_name or None,
             ))
         except ValueError as exc:
             context.abort(grpc.StatusCode.ALREADY_EXISTS, str(exc))
@@ -265,6 +267,8 @@ class _AccountServicer(account_pb2_grpc.AccountServiceServicer):
             kw["status"] = request.status
         if "agent_runner_type" in mask:
             kw["agent_runner_type"] = request.agent_runner_type
+        if "display_name" in mask:
+            kw["display_name"] = request.display_name or None
         if "api_key" in mask:
             kw["api_key"] = request.api_key or None
         if "feishu_user_id" in mask:

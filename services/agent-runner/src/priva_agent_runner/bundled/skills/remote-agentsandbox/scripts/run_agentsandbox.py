@@ -278,6 +278,12 @@ def _write_event(handle: IO, event: str, data) -> None:
     handle.flush()
 
 
+def _write_progress(message: str) -> None:
+    """Write user-facing lifecycle progress immediately, even through a pipe."""
+    sys.stderr.write(message + "\n")
+    sys.stderr.flush()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="云端 agent sandbox 调用器（网关 SSE 接口）")
     parser.add_argument("--prompt", required=True, help="要交给远端 agent 的任务描述（对应 priva message 字段）")
@@ -356,6 +362,8 @@ def main() -> int:
     result_payload: dict | None = None
     stream_error: dict | None = None
     timed_out = False
+    last_sandbox_state: str | None = None
+    last_compact_state: str | None = None
     # Real wall-clock deadline: urlopen(timeout=) is only a per-socket-op
     # timeout, so a stream that keeps heartbeating could otherwise run
     # unbounded. iter_sse_events enforces it per raw line — see its docstring
@@ -372,6 +380,45 @@ def main() -> int:
                     continue
                 if log_handle is not None:
                     _write_event(log_handle, event, payload)
+                if event == "stream_open" and payload.get("state") == "accepted":
+                    _write_progress("远端请求已接收，正在准备 agent sandbox。")
+                    continue
+                if event == "sandbox_status":
+                    state = payload.get("state")
+                    if state == "waking":
+                        elapsed_seconds = max(0, int(payload.get("elapsed_ms") or 0) // 1000)
+                        _write_progress(
+                            f"远端 agent sandbox 正在启动，已等待 {elapsed_seconds} 秒…"
+                        )
+                    elif state == "ready" and last_sandbox_state != "ready":
+                        _write_progress("远端 agent sandbox 已就绪，开始执行任务。")
+                    last_sandbox_state = state
+                    continue
+                if event == "system":
+                    subtype = payload.get("subtype")
+                    nested = payload.get("data") or {}
+                    if (
+                        subtype == "status"
+                        and nested.get("status") == "compacting"
+                        and last_compact_state != "compacting"
+                    ):
+                        _write_progress("远端会话正在压缩上下文…")
+                        last_compact_state = "compacting"
+                    elif subtype == "compact_boundary" and last_compact_state != "complete":
+                        metadata = nested.get("compact_metadata") or {}
+                        pre_tokens = int(metadata.get("pre_tokens") or 0)
+                        suffix = f"（压缩前 {pre_tokens} tokens）" if pre_tokens > 0 else ""
+                        _write_progress(f"远端会话上下文压缩完成{suffix}。")
+                        last_compact_state = "complete"
+                    continue
+                if event == "retry_attempt":
+                    attempt = int(payload.get("attempt") or 0)
+                    maximum = int(payload.get("max_attempts") or 0)
+                    delay = payload.get("delay_seconds")
+                    count = f"（{attempt}/{maximum}）" if attempt and maximum else ""
+                    wait = f"，{delay:g} 秒后继续" if isinstance(delay, (int, float)) and delay > 0 else ""
+                    _write_progress(f"远端执行正在重试{count}{wait}…")
+                    continue
                 if event == "result":
                     result_payload = payload
                     break

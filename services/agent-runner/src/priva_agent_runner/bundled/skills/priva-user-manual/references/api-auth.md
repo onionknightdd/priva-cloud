@@ -76,15 +76,17 @@ curl -X POST /api/auth/login \
 **响应**：
 ```json
 {
-  "token": "eyJhbGciOiJIUzI...",
+  "access_token": "eyJhbGciOiJIUzI...",
+  "token_type": "bearer",
   "user": {
     "username": "admin",
+    "display_name": "管理员",
     "role": "admin"
   }
 }
 ```
 
-将 `token` 保存，后续请求都需要在 Header 中携带：
+将 `access_token` 保存，后续请求都需要在 Header 中携带：
 ```
 Authorization: Bearer eyJhbGciOiJIUzI...
 ```
@@ -113,10 +115,15 @@ curl GET /api/auth/me \
 ```json
 {
   "username": "admin",
+  "display_name": "管理员",
   "role": "admin",
   "created_at": "2024-03-25T10:00:00Z"
 }
 ```
+
+`username` 是稳定的登录名和 API 资源标识；`display_name` 是首页问候语、个人资料和
+侧边栏使用的人类可读名称。历史账户或未设置显示名称的账户会由服务端/客户端回退到
+`username`，调用方无需额外轮询或拼接名称。
 
 ---
 

@@ -20,6 +20,7 @@ MAX_RESOURCE_VOLUME_GB = 1024
 
 class UserRecord(BaseModel):
     username: str
+    display_name: str | None = None
     password_hash: str
     role: str = "user"
     api_key: str | None = None
@@ -79,6 +80,7 @@ class DailyModelTokens(BaseModel):
 
 class UserPublic(BaseModel):
     username: str
+    display_name: str | None = None
     role: str
     api_key: str | None = None
     workspace: str | None = None
@@ -136,12 +138,14 @@ class UserOverviewResponse(BaseModel):
 
 class UserCreate(BaseModel):
     username: str
+    display_name: str | None = Field(default=None, max_length=128)
     password: str | None = None
     role: str = "user"
     env: UserEnvSettings | None = None
 
 
 class UserUpdate(BaseModel):
+    display_name: str | None = Field(default=None, max_length=128)
     password: str | None = None
     role: str | None = None
     api_key: str | None = None

@@ -80,6 +80,7 @@ class AccountService:
             return None
         return UserRecord(
             username=row["username"],
+            display_name=row.get("display_name") or row["username"],
             password_hash=row["password_hash"],
             role=row["role"],
             api_key=decrypt_value(row["api_key"]) if row.get("api_key") else None,
@@ -102,7 +103,7 @@ class AccountService:
         return [self._to_user(r) for r in self.repo.account_list()]
 
     def create(self, username, password="", role="user", agent_runner_type="auto_scale",
-               password_hash=None):
+               password_hash=None, display_name=None):
         if self.repo.account_get_by_username(username) is not None:
             raise ValueError(f"User '{username}' already exists")
         account_id = uuid.uuid4().hex
@@ -112,6 +113,7 @@ class AccountService:
         self.repo.account_insert({
             "account_id": account_id,
             "username": username,
+            "display_name": (display_name or "").strip() or username,
             "password_hash": pw_hash,
             "role": role,
             "status": "active",
@@ -121,7 +123,8 @@ class AccountService:
         return self.get(account_id)
 
     def update(self, account_id, *, password=None, role=None, api_key=UNSET,
-               status=None, agent_runner_type=None, feishu_user_id=UNSET, feishu_display_name=UNSET):
+               status=None, agent_runner_type=None, display_name=UNSET,
+               feishu_user_id=UNSET, feishu_display_name=UNSET):
         fields: dict = {}
         if password is not None:
             fields["password_hash"] = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
@@ -131,6 +134,10 @@ class AccountService:
             fields["status"] = status
         if agent_runner_type is not None:
             fields["agent_runner_type"] = agent_runner_type
+        if display_name is not UNSET:
+            current = self.repo.account_get(account_id)
+            fallback = current["username"] if current is not None else ""
+            fields["display_name"] = (display_name or "").strip() or fallback
         if api_key is not UNSET:
             if api_key is None:
                 fields["api_key"] = None

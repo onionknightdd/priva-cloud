@@ -1,6 +1,8 @@
 # Agent 对话 API 使用指南
 
-所有 Agent 相关端点的前缀为 `/api/sandbox/agent`。所有端点需要登录鉴权。
+大多数 Agent 端点的前缀为 `/api/sandbox/agent`。面向外部 API 调用方的 SSE
+流式运行使用 `/api/cp-proxy/agent/run/stream`，由 control-panel 在同一请求中负责
+等待沙箱启动并转发完整事件流。所有端点需要登录鉴权。
 
 ---
 
@@ -9,7 +11,7 @@
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | POST | /api/sandbox/agent/run | 同步执行 Agent（等待完成后返回） |
-| POST | /api/sandbox/agent/run/stream | 流式执行 Agent（SSE 实时推送） |
+| POST | /api/cp-proxy/agent/run/stream | 流式执行 Agent（单请求 SSE，包含沙箱启动状态） |
 | WS | /api/sandbox/agent/ws/run | WebSocket 实时对话（推荐） |
 | GET | /api/sandbox/agent/sessions | 获取会话列表 |
 | GET | /api/sandbox/agent/sessions/{session_id}/messages | 获取会话历史消息 |
@@ -80,8 +82,9 @@ curl -X POST /api/sandbox/agent/run \
 ## 发送消息（流式 SSE）
 
 ```bash
-curl -X POST /api/sandbox/agent/run/stream \
+curl -X POST /api/cp-proxy/agent/run/stream \
   -H "Authorization: Bearer <token>" \
+  -H "Accept: text/event-stream" \
   -H "Content-Type: application/json" \
   -d '{"message": "帮我分析这段代码"}' \
   --no-buffer
@@ -90,9 +93,22 @@ curl -X POST /api/sandbox/agent/run/stream \
 请求参数与同步模式相同。若“高级”中启用下一步提示建议，流式运行还会在
 `result` 之后发送可选的 `prompt_suggestion` 事件；同步 `/run` 不生成该事件。
 
+客户端只提交一次请求。control-panel 会立即建立 SSE，在同一响应里报告 Pod
+启动状态；客户端不得通过轮询状态或重复 POST 来等待启动。请求和响应均不使用
+协议版本 Header、request ID 或版本字段。
+
 ### SSE 事件格式
 
 ```
+event: stream_open
+data: {"state":"accepted"}
+
+event: sandbox_status
+data: {"state":"waking","elapsed_ms":0,"timeout_ms":60000}
+
+event: sandbox_status
+data: {"state":"ready","elapsed_ms":8300}
+
 event: message
 data: {"type": "text", "content": "让我"}
 
@@ -111,6 +127,22 @@ data: {"session_id": "abc123", "num_turns": 3, "duration_ms": 5000, "run_mode": 
 event: prompt_suggestion
 data: {"session_id": "abc123", "suggestion": "继续为这个模块补充单元测试"}
 ```
+
+Pod 已经就绪时不会发送 `waking`，但仍会发送 `stream_open` 和 `ready`。等待期间
+control-panel 每隔约 2 秒发送新的 `sandbox_status`，因此连接保持活跃；Agent 开始
+运行后沿用 runner 的 SSE keepalive。
+
+`result` 是成功终态。HTTP 200 和 SSE 一旦建立，后续启动或运行错误通过
+`stream_error` 表达，然后服务端关闭连接：
+
+```
+event: stream_error
+data: {"code":"SANDBOX_START_TIMEOUT","stage":"sandbox","message":"Agent sandbox did not become ready before the startup timeout","fatal":true,"retryable":true}
+```
+
+常见流内错误码：`SANDBOX_START_FAILED`、`SANDBOX_START_TIMEOUT`、
+`RUNNER_CONNECT_FAILED`、`RUN_REJECTED`、`INVALID_UPSTREAM_RESPONSE`、
+`UPSTREAM_STREAM_CLOSED`。客户端应展示错误，不得自动重复提交任务。
 
 ---
 
@@ -261,4 +293,4 @@ curl -X POST /api/sandbox/agent/permission/respond \
 | 400 | 消息为空或参数无效 | 检查请求参数 |
 | 401 | 未认证 | 检查 Token |
 | 404 | 会话不存在 | 检查 session_id |
-| 503 | Agent 正在忙 | 等待当前任务完成或新建会话 |
+| 503 | 非流式接口暂时无法访问沙箱 | 稍后重试普通请求；流式接口的启动状态在 SSE 内返回 |

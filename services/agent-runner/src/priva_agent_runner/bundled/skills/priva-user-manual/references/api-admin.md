@@ -36,12 +36,14 @@ curl GET /api/admin/users \
   "users": [
     {
       "username": "admin",
+      "display_name": "管理员",
       "role": "admin",
       "created_at": "2024-03-25T10:00:00Z",
       "has_apikey": true
     },
     {
       "username": "user1",
+      "display_name": "Alice Chen",
       "role": "user",
       "created_at": "2024-03-25T11:00:00Z",
       "has_apikey": false
@@ -58,6 +60,7 @@ curl -X POST /api/admin/users \
   -H "Content-Type: application/json" \
   -d '{
     "username": "newuser",
+    "display_name": "Alice Chen",
     "password": "secure_password",
     "role": "user"
   }'
@@ -66,6 +69,7 @@ curl -X POST /api/admin/users \
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | username | string | 是 | 用户名 |
+| display_name | string | 否 | 界面显示名称；为空时回退到 `username` |
 | password | string | 否 | 密码（不传则使用默认密码） |
 | role | string | 否 | `user`（默认）或 `admin` |
 
@@ -76,12 +80,14 @@ curl -X PUT /api/admin/users/user1 \
   -H "Authorization: Bearer <admin_token>" \
   -H "Content-Type: application/json" \
   -d '{
+    "display_name": "Alice Zhang",
     "password": "new_password",
     "role": "admin"
   }'
 ```
 
-可更新的字段：`password`、`role`、`apikey`（生成/撤销）、`env`（环境变量）。
+可更新的字段：`display_name`、`password`、`role`、`apikey`（生成/撤销）、`env`（环境变量）。
+`username` 仍是不可修改的登录名；将 `display_name` 设为 `null` 或空白会回退为 `username`。
 
 ### 删除用户
 

@@ -38,9 +38,11 @@ class UserStore:
         return self._accounts().list()
 
     def create_user(self, username: str, password: str = "", role: str = "user",
-                    agent_runner_type: str = "auto_scale", password_hash: str | None = None) -> UserRecord:
+                    agent_runner_type: str = "auto_scale", password_hash: str | None = None,
+                    display_name: str | None = None) -> UserRecord:
         return self._accounts().create(
-            username, password, role, agent_runner_type=agent_runner_type, password_hash=password_hash)
+            username, password, role, agent_runner_type=agent_runner_type,
+            password_hash=password_hash, display_name=display_name)
 
     def update_user(
         self,
@@ -50,13 +52,15 @@ class UserStore:
         api_key=_UNSET,
         status: str | None = None,
         agent_runner_type: str | None = None,
+        display_name=_UNSET,
     ) -> UserRecord:
         accounts = self._accounts()
         rec = accounts.get_by_username(username)
         if rec is None:
             raise ValueError(f"User '{username}' not found")
         return accounts.update(rec.account_id, password=password, role=role, api_key=api_key,
-                               status=status, agent_runner_type=agent_runner_type)
+                               status=status, agent_runner_type=agent_runner_type,
+                               display_name=display_name)
 
     def delete_user(self, username: str) -> None:
         accounts = self._accounts()

@@ -11,8 +11,9 @@ metadata:
 此技能让你以编程方式调用一个远端的云端 agent sandbox：把任务通过网关的
 SSE 流式接口交给远端 agent 执行，结果以 `result` 事件返回。
 
-远端 agent 是一个具备完整工具权限的独立 sandbox，你只是它的一个普通 API 客户端——
-这里没有新协议，用的就是运行时标准的 agent run 流式接口。
+远端 agent 是一个具备完整工具权限的独立 sandbox，你只是它的一个普通 API 客户端。
+脚本只提交一次 SSE 请求；网关在同一条流里报告沙箱启动状态，Pod Ready 后继续返回
+标准 agent run 事件，不需要客户端轮询或重复提交任务。
 
 ## 首次使用配置
 
@@ -107,9 +108,10 @@ python3 <skill-path>/scripts/run_agentsandbox.py --insecure --prompt "任务描�
 1. 用户下达一条希望交给远端 sandbox 执行的任务。
 2. 通过 python3 运行 `scripts/run_agentsandbox.py`，传入 prompt。
 3. 脚本解析网关地址、读取 `~/.agentsandbox-gateway/auth`、构建 priva 风格 payload、
-   以 SSE 形式调用网关、流式读取响应。
-4. 中间事件（`assistant` / `tool_use` / `tool_result` / `task_*` 等）全部丢弃，
-   只留下终态 `result` 事件的 `data` JSON 输出到 stdout。
+   只调用一次 SSE 网关，并在同一响应中等待沙箱启动和 Agent 执行完成。
+4. `stream_open` / `sandbox_status` 生命周期、`/compact` 压缩状态与执行重试进度
+   实时写到 stderr；其他中间事件（`assistant` / `tool_use` / `tool_result` /
+   `task_*` 等）默认丢弃，只留下终态 `result` 事件的 `data` JSON 输出到 stdout。
 5. 向用户展示结果。
 
 ## 详细流程
@@ -192,6 +194,10 @@ python3 <skill-path>/scripts/run_agentsandbox.py \
   - 始终包含 `message`（即 prompt）
   - 传入了 `--session-id` 时才包含 `session_id` 字段（否则字段省略 = 新会话）
 - 用 `Authorization: Bearer <token>` 调用 SSE 网关
+- 只发送一次 POST；通过同一条 SSE 的 `stream_open` 和 `sandbox_status` 等待沙箱启动，
+  不轮询状态、不重复提交任务
+- 将请求已接收、沙箱启动中、已就绪、`/compact` 正在压缩/压缩完成和执行重试
+  等进度即时 flush 到 stderr
 - 流式读取 SSE 事件，捕获终态 `result` 事件
 - 将 `result` 事件的 `data` JSON **原样**输出到 stdout
 - 成功返回 0，失败返回非 0
@@ -212,9 +218,10 @@ python3 <skill-path>/scripts/run_agentsandbox.py \
 {"ts": "2026-05-11T03:42:17.123Z", "event": "assistant", "data": { ... 原始 SSE payload ... }}
 ```
 
-事件类型涵盖 `stream_init / assistant / tool_use / tool_result / user_message / system /
-hook_event / task_started / task_progress / task_notification / rate_limit_status /
-queue_flush / session_reset / retry_attempt / retry_exhausted / stream_error / result`。
+事件类型涵盖 `stream_open / sandbox_status / stream_init / assistant / tool_use /
+tool_result / user_message / system / hook_event / task_started / task_progress /
+task_notification / rate_limit_status / queue_flush / session_reset / retry_attempt /
+retry_exhausted / stream_error / result`。
 （网关的保活心跳是 SSE 注释而非事件，不会出现在日志里。）
 
 **何时启用 `--verbose`**：
@@ -304,7 +311,9 @@ EOF
   `401` 通常意味着 `auth` 里的 token 失效或不属于该网关。
 - **SSE 流结束但未收到 `result` 事件**：退出码 3。可能远端异常。
 - **收到 `stream_error` 或 `retry_exhausted` 事件**：退出码 3。
-  脚本会把该事件的 payload 写到 stderr。
+  脚本会把该事件的 payload 写到 stderr。`SANDBOX_START_FAILED` 和
+  `SANDBOX_START_TIMEOUT` 表示网关已在原 SSE 连接中等待启动但未成功；不要自动重复提交，
+  应向用户说明后由用户决定是否重试。
 - **`is_error` 为 true**：远端 agent 执行了但遇到问题。展示 `result` 内容
   （通常包含错误详情），建议用户换个方式描述。
 - **退出码 4（并发冲突）**：同一 `session_id` 已有其他进行中的调用。脚本不会

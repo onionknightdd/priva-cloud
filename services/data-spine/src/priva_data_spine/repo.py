@@ -22,7 +22,7 @@ from . import schema
 # --- helpers ---------------------------------------------------------------
 
 _ACCOUNT_COLS = (
-    "account_id", "username", "password_hash", "api_key", "api_key_lookup",
+    "account_id", "username", "display_name", "password_hash", "api_key", "api_key_lookup",
     "role", "status", "agent_runner_type", "feishu_user_id", "feishu_display_name",
     "created_at", "updated_at",
 )

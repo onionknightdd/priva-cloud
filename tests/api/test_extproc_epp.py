@@ -268,13 +268,14 @@ def test_warm_path_liveness(monkeypatch):
     """Running+podIP but the liveness probe fails -> fall through to a re-wake (#1/#2)."""
     P = X.provisioner
     P._wake_tasks.clear()
-    state = {"patched": 0}
+    state = {"patched": 0, "probes": 0}
 
     monkeypatch.setattr(P, "_status", lambda account_id: {"phase": "Running", "podIP": "10.0.0.9"})
 
-    async def dead_probe(ip, port):
-        return False
-    monkeypatch.setattr(P, "_alive", dead_probe)
+    async def replacement_becomes_alive(ip, port):
+        state["probes"] += 1
+        return state["probes"] > 1
+    monkeypatch.setattr(P, "_alive", replacement_becomes_alive)
 
     def fake_patch(account_id):
         state["patched"] += 1
@@ -283,3 +284,61 @@ def test_warm_path_liveness(monkeypatch):
     result = _run(P.wake_and_wait("acct-1"))
     assert state["patched"] == 1  # probe failed -> re-wake patched spec.wake
     assert result == "10.0.0.9:8091"  # operator-healed status returned after re-wake
+
+
+def test_watch_wake_reports_progress_on_one_shared_task(monkeypatch):
+    P = X.provisioner
+    P._wake_tasks.clear()
+    state = {"patched": 0, "polls": 0}
+
+    def fake_patch(account_id):
+        state["patched"] += 1
+
+    def fake_status(account_id):
+        if not state["patched"]:
+            return {"phase": "Zero"}
+        state["polls"] += 1
+        if state["polls"] < 2:
+            return {"phase": "Waking"}
+        return {"phase": "Running", "podIP": "10.0.0.9"}
+
+    async def alive(ip, port):
+        return True
+
+    monkeypatch.setattr(P, "_patch_wake", fake_patch)
+    monkeypatch.setattr(P, "_status", fake_status)
+    monkeypatch.setattr(P, "_alive", alive)
+
+    async def collect():
+        return [event async for event in P.watch_wake(
+            "acct-1", status_interval_seconds=0.05)]
+
+    events = _run(collect())
+    assert events[0] == ("waking", None)
+    assert events[-1] == ("ready", "10.0.0.9:8091")
+    assert state["patched"] == 1
+
+
+def test_fast_waiter_does_not_cancel_full_wake(monkeypatch):
+    P = X.provisioner
+
+    async def no_warm_endpoint(account_id):
+        return None
+
+    async def main():
+        shared = asyncio.create_task(asyncio.sleep(10, result="10.0.0.9:8091"))
+        monkeypatch.setattr(P, "_warm_runner_endpoint", no_warm_endpoint)
+        monkeypatch.setattr(P, "_ensure_wake_task", lambda account_id: shared)
+        monkeypatch.setattr(P, "get_settings", lambda: SimpleNamespace(
+            kubernetes=SimpleNamespace(wake_hold_seconds=0.01)))
+        try:
+            assert await P.wake_and_wait("acct-1") is None
+            assert not shared.cancelled()
+        finally:
+            shared.cancel()
+            try:
+                await shared
+            except asyncio.CancelledError:
+                pass
+
+    _run(main())

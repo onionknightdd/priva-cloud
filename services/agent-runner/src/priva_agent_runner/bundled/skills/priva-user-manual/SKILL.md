@@ -27,10 +27,11 @@ Priva 是一个 AI Agent 对话与管理平台。你可以通过浏览器与 Cla
 - **创建管理员**：首次访问自动显示，填写用户名+密码，创建后自动登录
 - **登录**：非首次用户输入用户名+密码登录（连续 5 次失败触发 60 秒冷却）
 - **设置向导**：首次登录后自动弹出（检测到未配置 LLM）
-  - Step 1/3：填写 Base URL + Auth Token，自动测试连接
-  - Step 2/3：选择 Default / Opus / Sonnet / Haiku 模型（Default 必填）
-  - Step 3/3：确认配置并保存
-  - 可点击「Skip for now」跳过，24 小时后再次提醒
+  - 第 1/3 步：填写基础地址和身份验证令牌，自动测试连接
+  - 第 2/3 步：选择默认 / Opus / Sonnet / Haiku 模型（默认模型必填）
+  - 第 3/3 步：确认配置并保存
+  - 可点击「暂时跳过」，24 小时后再次提醒
+  - 向导默认显示中文，可在右上角通过 ZH / EN 即时切换语言
 - **语言/主题**：导航栏右侧切换中文/English、深色/浅色
 
 > 详细操作请读取 `references/webapp-setup.md`
@@ -42,7 +43,7 @@ Priva 是一个 AI Agent 对话与管理平台。你可以通过浏览器与 Cla
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
 │  导航栏  [Priva] [Skills] [MCP] [Scheduler] [Hooks] [SubAgents]       │
-│          [Memory] [用户数据]                            ⚙ 🌐 🎨 用户名  │
+│          [Memory] [用户数据]                          ⚙ 🌐 🎨 显示名称  │
 ├──────────┬───────────────────────────────┬───────────────────────────────┤
 │  侧边栏   │        主内容区                 │    Canvas 面板               │
 │ ┌──────┐ │                               │   ┌───────────┐             │
@@ -62,6 +63,7 @@ Priva 是一个 AI Agent 对话与管理平台。你可以通过浏览器与 Cla
 ```
 
 - **侧边栏**（左）：会话历史列表，可搜索、删除、按项目/全局筛选。可拖拽调整宽度或折叠
+- **用户身份显示**：首页问候语和侧边栏底部优先显示账户的 `display_name`；未设置或仅为空白时回退到登录用户名 `username`
 - **主内容区**（中）：当前标签页的核心内容
 - **Canvas 面板**（右）：Agent 工作时自动弹出，展示任务进度/文件操作/计划审查。可折叠
 
@@ -210,6 +212,17 @@ Authorization: Bearer <你的JWT令牌或API Key>
 
 JWT 令牌通过登录接口获取，API Key 在设置页面生成。公开端点（setup、login）无需鉴权。
 
+### Agent 流式调用
+
+外部 API 调用方或 Skill 应通过 `POST /api/cp-proxy/agent/run/stream` 建立一次
+SSE 请求，不轮询沙箱状态，也不在启动期间重复提交任务。control-panel 在同一条流中
+依次发送 `stream_open`、`sandbox_status`（`waking` / `ready`），Pod Ready 后继续
+转发原有 `stream_init`、Agent 中间事件和 `result`。SSE 建立后的启动或运行错误通过
+`stream_error` 返回。
+
+请求只需要标准的 `Authorization`、`Accept: text/event-stream` 和
+`Content-Type: application/json` Header；协议不使用版本 Header、request ID 或版本字段。
+
 ### 端点概览
 
 | 分类 | 方法 | 路径 | 说明 |
@@ -226,7 +239,7 @@ JWT 令牌通过登录接口获取，API Key 在设置页面生成。公开端�
 | | PUT | /api/auth/me/env | 更新用户环境配置 |
 | | GET | /api/auth/me/env/status | 检查环境是否已配置 |
 | **对话** | POST | /api/sandbox/agent/run | 发送消息（同步） |
-| | POST | /api/sandbox/agent/run/stream | 发送消息（流式 SSE） |
+| | POST | /api/cp-proxy/agent/run/stream | 发送消息（单请求 SSE，包含沙箱启动状态） |
 | | WS | /api/sandbox/agent/ws/run | WebSocket 实时对话 |
 | | GET | /api/sandbox/agent/sessions | 获取会话列表 |
 | | GET | /api/sandbox/agent/sessions/{id}/messages | 获取会话消息 |

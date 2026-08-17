@@ -17,6 +17,7 @@ DDL: tuple[str, ...] = (
     CREATE TABLE IF NOT EXISTS account (
       account_id     TEXT PRIMARY KEY,
       username       TEXT NOT NULL,
+      display_name   TEXT,
       password_hash  TEXT NOT NULL,
       api_key        TEXT,
       api_key_lookup TEXT,
@@ -295,6 +296,8 @@ TABLES = (
 # is applied only when PRAGMA table_info shows the column missing. A bare ALTER
 # would fail on the 2nd boot with "duplicate column name".
 _MIGRATIONS: tuple[tuple[str, str, str], ...] = (
+    ("account", "display_name",
+     "ALTER TABLE account ADD COLUMN display_name TEXT"),
     ("account", "agent_runner_type",
      "ALTER TABLE account ADD COLUMN agent_runner_type TEXT NOT NULL DEFAULT 'auto_scale' "
      "CHECK (agent_runner_type IN ('auto_scale','persistent'))"),
@@ -336,6 +339,25 @@ _MIGRATIONS: tuple[tuple[str, str, str], ...] = (
 # enforced from enforced_events on every write, so this WHERE never matches
 # again once a row has been normalized.
 _BACKFILLS: tuple[str, ...] = (
+    # Registration display names used to be approval-only metadata and were
+    # discarded when the account row was created. Recover them for existing
+    # approved users, then give every remaining account a stable username
+    # fallback. Both statements are safe to repeat on every boot.
+    "UPDATE account SET display_name = ("
+    "SELECT pending_registration.display_name FROM pending_registration "
+    "WHERE pending_registration.username = account.username "
+    "AND pending_registration.status = 'approved' "
+    "AND pending_registration.display_name IS NOT NULL "
+    "AND trim(pending_registration.display_name) <> '' "
+    "ORDER BY pending_registration.updated_at DESC LIMIT 1"
+    ") WHERE (display_name IS NULL OR trim(display_name) = '') "
+    "AND EXISTS (SELECT 1 FROM pending_registration "
+    "WHERE pending_registration.username = account.username "
+    "AND pending_registration.status = 'approved' "
+    "AND pending_registration.display_name IS NOT NULL "
+    "AND trim(pending_registration.display_name) <> '')",
+    "UPDATE account SET display_name = username "
+    "WHERE display_name IS NULL OR trim(display_name) = ''",
     "UPDATE hook_policy SET enforced_events = events "
     "WHERE enforced = 1 AND enforced_events = '[]'",
     # Per-chat sessions (feat_feishu_DM.md §5.2): retire the one-binding-per-account

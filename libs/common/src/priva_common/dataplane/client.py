@@ -230,6 +230,7 @@ class AccountClient(Protocol):
         role: str = "user",
         agent_runner_type: str = "auto_scale",
         password_hash: str | None = None,  # precomputed bcrypt (approval path)
+        display_name: str | None = None,
     ) -> UserRecord: ...
     def update(
         self,
@@ -240,6 +241,7 @@ class AccountClient(Protocol):
         api_key: Any = UNSET,  # UNSET=leave, None=clear, str=set
         status: str | None = None,
         agent_runner_type: str | None = None,
+        display_name: Any = UNSET,
         feishu_user_id: Any = UNSET,
         feishu_display_name: Any = UNSET,
     ) -> UserRecord: ...

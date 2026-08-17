@@ -10,9 +10,12 @@ Runtime traffic does not pass through this app. No CORS (same-origin).
 from __future__ import annotations
 
 import asyncio
+import json
 import mimetypes
 import os
 import re
+import tempfile
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,12 +40,14 @@ from .security_headers import SecurityHeadersMiddleware
 logger = get_app_logger(__name__)
 
 
-# Ceiling on a proxied request body. The control-panel buffers the whole body
-# before relaying it to a runner pod, so without a bound one authenticated caller
-# can pin arbitrary memory in the shared control plane — a blast radius the
-# per-route limits inside the runner never see, because the body never gets
-# there. Sits above the runner's own 100MB file cap so it never fires first.
+# Ceiling on a proxied request body. Generic proxy requests stream through; the
+# single-request agent SSE protocol spools its body while the pod wakes. The global
+# ceiling bounds both paths before runner route-level limits can inspect the body.
+# It sits above the runner's own 100MB file cap so it never fires first.
 MAX_PROXY_BODY_BYTES = 128 * 1024 * 1024
+SSE_REQUEST_SPOOL_MEMORY_BYTES = 1024 * 1024
+SSE_REQUEST_CHUNK_BYTES = 1024 * 1024
+SSE_WAKE_STATUS_INTERVAL_SECONDS = 2.0
 
 # The unauthenticated docs proxy relays an upstream bundle into this shared
 # process. Bound it, and constrain the path it will fetch: no traversal, no
@@ -55,6 +60,12 @@ _DOCS_SEGMENT = re.compile(r"(?!\.{1,2}$)[A-Za-z0-9._~-]+")
 
 def _safe_docs_path(sub: str) -> bool:
     return bool(sub) and all(_DOCS_SEGMENT.fullmatch(seg) for seg in sub.split("/"))
+
+
+def _sse_event(event: str, data: dict) -> bytes:
+    """Encode one compact, single-line SSE event."""
+    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return f"event: {event}\ndata: {payload}\n\n".encode("utf-8")
 
 SPA_SHELL_CACHE_CONTROL = "no-cache"
 
@@ -281,6 +292,190 @@ def create_app() -> FastAPI:
         return Response(content=r.content, status_code=r.status_code, headers=passthru,
                         media_type=r.headers.get("content-type"))
 
+    async def _spool_sse_request(request: Request):
+        """Consume an agent-run request before opening its lifecycle response.
+
+        Once StreamingResponse starts, Starlette's disconnect listener owns the ASGI receive
+        channel, so the request body must already be safe to replay later when the pod is
+        ready. Keep ordinary JSON in memory and roll large image payloads to /tmp instead of
+        retaining up to the global proxy limit in the shared control-panel process.
+        """
+        spool = tempfile.SpooledTemporaryFile(max_size=SSE_REQUEST_SPOOL_MEMORY_BYTES)
+        try:
+            async for chunk in request.stream():
+                spool.write(chunk)
+            spool.seek(0)
+            return spool
+        except BaseException:
+            spool.close()
+            raise
+
+    async def _stream_agent_run_with_wake(
+        request: Request,
+        user,
+        provisioner,
+    ) -> StreamingResponse:
+        """Own one SSE response across sandbox wake and the relayed agent run.
+
+        The client submits exactly once. Control Panel emits lifecycle events while the
+        shared wake task runs, then dials the ready pod and relays its existing SSE bytes on
+        the same response. Since HTTP 200 is already committed, every post-admission failure
+        is represented by ``stream_error`` rather than an out-of-band HTTP retry contract.
+        """
+        from priva_common.runner_token import mint
+
+        spool = await _spool_sse_request(request)
+        query = request.url.query
+        content_type = request.headers.get("content-type")
+        declared = request.headers.get("content-length")
+        wake_timeout_ms = int(float(get_settings().kubernetes.wake_timeout_seconds) * 1000)
+
+        async def request_body():
+            while True:
+                chunk = await asyncio.to_thread(spool.read, SSE_REQUEST_CHUNK_BYTES)
+                if not chunk:
+                    return
+                yield chunk
+
+        async def stream():
+            started = time.monotonic()
+            upstream = None
+            client = None
+            try:
+                yield _sse_event("stream_open", {"state": "accepted"})
+
+                endpoint = None
+                try:
+                    async for state, candidate in provisioner.watch_wake(
+                        user.account_id,
+                        status_interval_seconds=SSE_WAKE_STATUS_INTERVAL_SECONDS,
+                    ):
+                        elapsed_ms = int((time.monotonic() - started) * 1000)
+                        if state == "waking":
+                            yield _sse_event("sandbox_status", {
+                                "state": "waking",
+                                "elapsed_ms": elapsed_ms,
+                                "timeout_ms": wake_timeout_ms,
+                            })
+                        elif state == "ready":
+                            endpoint = candidate
+                            yield _sse_event("sandbox_status", {
+                                "state": "ready",
+                                "elapsed_ms": elapsed_ms,
+                            })
+                        elif state == "timeout":
+                            yield _sse_event("stream_error", {
+                                "code": "SANDBOX_START_TIMEOUT",
+                                "stage": "sandbox",
+                                "message": "Agent sandbox did not become ready before the startup timeout",
+                                "fatal": True,
+                                "retryable": True,
+                            })
+                            return
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("SSE sandbox wake failed account={}: {}", user.account_id, exc)
+                    yield _sse_event("stream_error", {
+                        "code": "SANDBOX_START_FAILED",
+                        "stage": "sandbox",
+                        "message": "Agent sandbox failed to start",
+                        "fatal": True,
+                        "retryable": True,
+                    })
+                    return
+
+                if not endpoint:
+                    yield _sse_event("stream_error", {
+                        "code": "SANDBOX_START_FAILED",
+                        "stage": "sandbox",
+                        "message": "Agent sandbox did not provide a ready endpoint",
+                        "fatal": True,
+                        "retryable": True,
+                    })
+                    return
+
+                url = f"http://{endpoint}/api/sandbox/agent/run/stream"
+                if query:
+                    url += f"?{query}"
+                headers = {
+                    "X-Priva-Runner-Token": mint(user.account_id, user.username),
+                    "Accept": "text/event-stream",
+                }
+                if content_type:
+                    headers["Content-Type"] = content_type
+                if declared and declared.isdigit():
+                    headers["Content-Length"] = declared
+
+                timeout = httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0)
+                client = httpx.AsyncClient(trust_env=False, timeout=timeout)
+                try:
+                    upstream_request = client.build_request(
+                        "POST", url, headers=headers, content=request_body())
+                    upstream = await client.send(upstream_request, stream=True)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("SSE runner dial failed account={}: {}", user.account_id, exc)
+                    yield _sse_event("stream_error", {
+                        "code": "RUNNER_CONNECT_FAILED",
+                        "stage": "run",
+                        "message": "Unable to connect to the ready agent sandbox",
+                        "fatal": True,
+                        "retryable": True,
+                    })
+                    return
+
+                if upstream.status_code >= 400:
+                    detail = (await upstream.aread()).decode("utf-8", errors="replace")[:1000]
+                    yield _sse_event("stream_error", {
+                        "code": "RUN_REJECTED",
+                        "stage": "run",
+                        "message": detail or f"Agent run was rejected with HTTP {upstream.status_code}",
+                        "status": upstream.status_code,
+                        "fatal": True,
+                        "retryable": upstream.status_code >= 500,
+                    })
+                    return
+
+                if "text/event-stream" not in upstream.headers.get("content-type", "").lower():
+                    yield _sse_event("stream_error", {
+                        "code": "INVALID_UPSTREAM_RESPONSE",
+                        "stage": "run",
+                        "message": "Agent sandbox returned a non-SSE response",
+                        "fatal": True,
+                        "retryable": True,
+                    })
+                    return
+
+                try:
+                    async for chunk in upstream.aiter_raw():
+                        yield chunk
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("SSE runner stream failed account={}: {}", user.account_id, exc)
+                    yield _sse_event("stream_error", {
+                        "code": "UPSTREAM_STREAM_CLOSED",
+                        "stage": "run",
+                        "message": "Agent sandbox stream closed unexpectedly",
+                        "fatal": True,
+                        "retryable": True,
+                    })
+            finally:
+                if upstream is not None:
+                    await upstream.aclose()
+                if client is not None:
+                    await client.aclose()
+                spool.close()
+
+        return StreamingResponse(
+            stream(),
+            status_code=200,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+        )
+
     # Large sandbox reads and multipart uploads are fetched HERE, not via the InferencePool, for the
     # same reason as /sandbox/apidocs: the GIE/EPP response path buffers bodies
     # to ~8KB (agentgateway hardcodes the EPP ext_proc to FullDuplexStreamed —
@@ -313,6 +508,11 @@ def create_app() -> FastAPI:
         if getattr(user, "status", "active") != "active":
             return Response("account access revoked", status_code=403)
 
+        accept = request.headers.get("accept")
+        if (method == "POST" and sandbox_path == "agent/run/stream"
+                and "text/event-stream" in (accept or "").lower()):
+            return await _stream_agent_run_with_wake(request, user, provisioner)
+
         try:
             endpoint = await provisioner.wake_and_wait(user.account_id)
         except Exception as exc:
@@ -326,7 +526,6 @@ def create_app() -> FastAPI:
         content_type = request.headers.get("content-type")
         if content_type:
             headers["Content-Type"] = content_type
-        accept = request.headers.get("accept")
         if accept:
             headers["Accept"] = accept
 

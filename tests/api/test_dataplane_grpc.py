@@ -60,8 +60,9 @@ def client(backend, tmp_path):
 
 
 def test_accounts_crud_and_lookups(client):
-    u = client.accounts.create("alice", "pw", "admin")
+    u = client.accounts.create("alice", "pw", "admin", display_name="Alice Chen")
     assert u.account_id and u.username == "alice"
+    assert u.display_name == "Alice Chen"
     aid = u.account_id
 
     assert client.accounts.get(aid).username == "alice"
@@ -72,6 +73,12 @@ def test_accounts_crud_and_lookups(client):
     assert client.accounts.verify_password("alice", "pw") is True
     assert client.accounts.verify_password("alice", "nope") is False
     assert len(client.accounts.list()) == 1
+
+    updated = client.accounts.update(aid, display_name="Alice Zhang")
+    assert updated.display_name == "Alice Zhang"
+
+    fallback = client.accounts.update(aid, display_name=None)
+    assert fallback.display_name == "alice"
 
     with pytest.raises(ValueError):
         client.accounts.create("alice", "pw")

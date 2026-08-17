@@ -241,7 +241,12 @@ async def create_user(
     settings = get_settings()
     password = request.password or settings.auth.default_password
     try:
-        user = store.create_user(request.username, password, request.role)
+        user = store.create_user(
+            request.username,
+            password,
+            request.role,
+            display_name=request.display_name,
+        )
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 
@@ -294,6 +299,18 @@ async def update_user(
 
     kwargs = {}
     audit = get_audit_logger()
+
+    if "display_name" in request.model_fields_set:
+        kwargs["display_name"] = request.display_name
+        audit.append(AuditEntry(
+            actor=current_user.username,
+            action="user.display_name_changed",
+            target=username,
+            details={
+                "old": existing.display_name or existing.username,
+                "new": (request.display_name or "").strip() or existing.username,
+            },
+        ))
 
     if request.password is not None:
         kwargs["password"] = request.password
@@ -679,6 +696,7 @@ async def approve_registration(
             role="user",
             agent_runner_type=pending.runner_type,
             password_hash=pending.password_hash,
+            display_name=pending.display_name,
         )
     except ValueError as e:
         raise HTTPException(400, str(e)) from e

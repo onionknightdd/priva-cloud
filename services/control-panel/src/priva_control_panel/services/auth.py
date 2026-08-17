@@ -102,6 +102,7 @@ def decode_jwt(token: str) -> TokenPayload:
 def user_record_to_public(user: UserRecord) -> UserPublic:
     return UserPublic(
         username=user.username,
+        display_name=user.display_name or user.username,
         role=user.role,
         api_key=user.api_key,
         created_at=user.created_at,

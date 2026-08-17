@@ -1,12 +1,15 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Bot, Check, AlertCircle, Eye, EyeOff, ChevronRight, ChevronLeft, ChevronDown, Search } from 'lucide-react'
 import useOverlayTransition from '@shared/motion/useOverlayTransition'
 import usePopoverTransition from '@shared/motion/usePopoverTransition'
 import StepSlide from '@shared/motion/StepSlide'
+import LanguageToggleButton from '@shared/components/shared/LanguageToggleButton'
 import useSettingsStore from '../../stores/settingsStore'
 import safeStorage from '@shared/utils/safeStorage'
 
 function FilterableModelSelect({ models, value, onChange, label, labelStyle, inputStyle }) {
+  const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [filter, setFilter] = useState('')
   const containerRef = useRef(null)
@@ -44,10 +47,10 @@ function FilterableModelSelect({ models, value, onChange, label, labelStyle, inp
             type="text"
             readOnly
             value={value || ''}
-            placeholder="Select model..."
+            placeholder={t('setupWizard.selectModel')}
             style={{
               ...inputStyle,
-              fontFamily: "'JetBrains Mono', 'Source Han Mono SC', monospace",
+              fontFamily: 'var(--font-code)',
               fontSize: 12,
               paddingRight: 28,
               cursor: 'text',
@@ -102,14 +105,14 @@ function FilterableModelSelect({ models, value, onChange, label, labelStyle, inp
                 type="text"
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
-                placeholder="Filter models..."
+                placeholder={t('setupWizard.filterModels')}
                 className="flex-1 py-2 text-xs"
                 style={{
                   background: 'transparent',
                   border: 'none',
                   outline: 'none',
                   color: 'var(--text-primary)',
-                  fontFamily: "'JetBrains Mono', 'Source Han Mono SC', monospace",
+                  fontFamily: 'var(--font-code)',
                   fontSize: 12,
                   minWidth: 0,
                 }}
@@ -118,7 +121,7 @@ function FilterableModelSelect({ models, value, onChange, label, labelStyle, inp
             <div className="overflow-y-auto" style={{ maxHeight: 160 }}>
               {filtered.length === 0 ? (
                 <div className="px-3 py-2 text-xs" style={{ color: 'var(--text-dim)' }}>
-                  No matches
+                  {t('setupWizard.noMatches')}
                 </div>
               ) : (
                 filtered.map((m) => {
@@ -134,7 +137,7 @@ function FilterableModelSelect({ models, value, onChange, label, labelStyle, inp
                         borderLeft: isActive ? '2px solid var(--cyan)' : '2px solid transparent',
                         color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
                         cursor: 'pointer',
-                        fontFamily: "'JetBrains Mono', 'Source Han Mono SC', monospace",
+                        fontFamily: 'var(--font-code)',
                         fontSize: 12,
                         textAlign: 'left',
                         transition: 'background 150ms ease',
@@ -166,12 +169,14 @@ function FilterableModelSelect({ models, value, onChange, label, labelStyle, inp
 }
 
 function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRef }) {
+  const { t } = useTranslation()
   const [step, setStep] = useState(1)
   const [baseUrl, setBaseUrl] = useState('')
   const [authToken, setAuthToken] = useState('')
   const [showToken, setShowToken] = useState(false)
   const [connectionStatus, setConnectionStatus] = useState(null) // null | 'loading' | 'success' | 'error'
   const [connectionError, setConnectionError] = useState('')
+  const [connectionErrorKey, setConnectionErrorKey] = useState(null)
   const [defaultModel, setDefaultModel] = useState('')
   const [opusModel, setOpusModel] = useState('')
   const [sonnetModel, setSonnetModel] = useState('')
@@ -189,6 +194,7 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
     if (!baseUrl.trim() || !authToken.trim()) return
     setConnectionStatus('loading')
     setConnectionError('')
+    setConnectionErrorKey(null)
 
     // Save credentials first so the backend can use them
     try {
@@ -198,7 +204,7 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
       })
     } catch (err) {
       setConnectionStatus('error')
-      setConnectionError('Failed to save credentials')
+      setConnectionErrorKey('setupWizard.credentialsSaveFailed')
       return
     }
 
@@ -213,7 +219,8 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
     } else {
       setConnectionStatus('error')
       const err = useSettingsStore.getState().modelsError
-      setConnectionError(err || 'No models found')
+      if (err) setConnectionError(err)
+      else setConnectionErrorKey('setupWizard.noModelsFound')
     }
   }, [baseUrl, authToken, saveDefaultProfile, fetchModels, defaultModel, opusModel, sonnetModel, haikuModel])
 
@@ -292,6 +299,7 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
         ref={panelRef}
         style={{
           width: 480,
+          maxWidth: 'calc(100vw - 32px)',
           maxHeight: '80vh',
           overflowY: 'auto',
           background: 'var(--bg-surface)',
@@ -303,23 +311,33 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
         <div className="flex items-center gap-2 px-6 pt-6 pb-4">
           <Bot size={20} strokeWidth={1.5} style={{ color: 'var(--blue)' }} />
           <span className="font-bold" style={{ color: 'var(--text-primary)', fontSize: 16 }}>
-            API Setup
+            {t('setupWizard.title')}
           </span>
           <div className="flex-1" />
-          {/* Step indicator */}
-          <div className="flex items-center gap-1">
-            {[1, 2, 3].map((s) => (
-              <div
-                key={s}
-                style={{
-                  width: s === step ? 24 : 8,
-                  height: 4,
-                  borderRadius: 2,
-                  background: s <= step ? 'var(--blue)' : 'var(--border)',
-                  transition: 'all 200ms ease',
-                }}
-              />
-            ))}
+          <div className="flex items-center gap-3">
+            <LanguageToggleButton />
+            {/* Step indicator */}
+            <div
+              className="flex items-center gap-1"
+              role="progressbar"
+              aria-valuemin={1}
+              aria-valuemax={3}
+              aria-valuenow={step}
+              aria-label={t('setupWizard.stepProgress', { step })}
+            >
+              {[1, 2, 3].map((s) => (
+                <div
+                  key={s}
+                  style={{
+                    width: s === step ? 24 : 8,
+                    height: 4,
+                    borderRadius: 2,
+                    background: s <= step ? 'var(--blue)' : 'var(--border)',
+                    transition: 'all 200ms ease',
+                  }}
+                />
+              ))}
+            </div>
           </div>
         </div>
 
@@ -329,10 +347,10 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
           {step === 1 && (
             <div className="flex flex-col gap-4">
               <p className="text-xs" style={{ color: 'var(--text-secondary)', margin: 0 }}>
-                Enter your API base URL and authentication token.
+                {t('setupWizard.connectionDescription')}
               </p>
               <div>
-                <label style={labelStyle}>Base URL</label>
+                <label style={labelStyle}>{t('setupWizard.baseUrl')}</label>
                 <input
                   type="text"
                   value={baseUrl}
@@ -344,7 +362,7 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
                 />
               </div>
               <div>
-                <label style={labelStyle}>Auth Token</label>
+                <label style={labelStyle}>{t('setupWizard.authToken')}</label>
                 <div className="relative">
                   <input
                     type={showToken ? 'text' : 'password'}
@@ -368,6 +386,7 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
                     }}
                     onClick={() => setShowToken(!showToken)}
                     type="button"
+                    aria-label={t(showToken ? 'setupWizard.hideToken' : 'setupWizard.showToken')}
                   >
                     {showToken ? <EyeOff size={14} strokeWidth={1.5} /> : <Eye size={14} strokeWidth={1.5} />}
                   </button>
@@ -385,13 +404,13 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
                   }}
                 >
                   {connectionStatus === 'loading' && (
-                    <span className="text-xs" style={{ color: 'var(--yellow)' }}>Connecting...</span>
+                    <span className="text-xs" style={{ color: 'var(--yellow)' }}>{t('setupWizard.connecting')}</span>
                   )}
                   {connectionStatus === 'success' && (
                     <>
                       <Check size={12} strokeWidth={1.5} style={{ color: 'var(--green)' }} />
                       <span className="text-xs" style={{ color: 'var(--green)' }}>
-                        Connected — {models.length} model{models.length !== 1 ? 's' : ''} found
+                        {t('setupWizard.connected', { count: models.length })}
                       </span>
                     </>
                   )}
@@ -399,7 +418,9 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
                     <>
                       <AlertCircle size={12} strokeWidth={1.5} style={{ color: 'var(--red)' }} />
                       <span className="text-xs" style={{ color: 'var(--red)' }}>
-                        {connectionError || 'Connection failed'}
+                        {connectionErrorKey
+                          ? t(connectionErrorKey)
+                          : connectionError || t('setupWizard.connectionFailed')}
                       </span>
                     </>
                   )}
@@ -418,7 +439,7 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
                   }}
                   onClick={handleDismiss}
                 >
-                  Skip for now
+                  {t('setupWizard.skipForNow')}
                 </button>
                 <button
                   className="flex items-center gap-1 px-4 py-2 text-xs font-semibold"
@@ -434,7 +455,7 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
                   }}
                   onClick={() => setStep(2)}
                 >
-                  Next <ChevronRight size={12} strokeWidth={1.5} />
+                  {t('setupWizard.next')} <ChevronRight size={12} strokeWidth={1.5} />
                 </button>
               </div>
             </div>
@@ -444,16 +465,16 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
           {step === 2 && (
             <div className="flex flex-col gap-4">
               <p className="text-xs" style={{ color: 'var(--text-secondary)', margin: 0 }}>
-                Select default models for each tier.
+                {t('setupWizard.modelDescription')}
               </p>
               {[
-                { label: 'Default Model', value: defaultModel, setter: setDefaultModel },
-                { label: 'Opus Model', value: opusModel, setter: setOpusModel },
-                { label: 'Sonnet Model', value: sonnetModel, setter: setSonnetModel },
-                { label: 'Haiku Model', value: haikuModel, setter: setHaikuModel },
-              ].map(({ label, value, setter }) => (
+                { key: 'default', label: t('setupWizard.defaultModel'), value: defaultModel, setter: setDefaultModel },
+                { key: 'opus', label: t('setupWizard.opusModel'), value: opusModel, setter: setOpusModel },
+                { key: 'sonnet', label: t('setupWizard.sonnetModel'), value: sonnetModel, setter: setSonnetModel },
+                { key: 'haiku', label: t('setupWizard.haikuModel'), value: haikuModel, setter: setHaikuModel },
+              ].map(({ key, label, value, setter }) => (
                 <FilterableModelSelect
-                  key={label}
+                  key={key}
                   label={label}
                   models={models}
                   value={value}
@@ -464,10 +485,10 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
               ))}
               <div style={{ borderBottom: '1px solid var(--border)' }} />
               <span className="text-xs font-light" style={{ color: 'var(--text-dim)' }}>
-                Optional: select a vision model for image input support.
+                {t('setupWizard.visionOptional')}
               </span>
               <FilterableModelSelect
-                label="Vision Model"
+                label={t('setupWizard.visionModel')}
                 models={models}
                 value={visionModel}
                 onChange={setVisionModel}
@@ -487,7 +508,7 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
                   }}
                   onClick={() => setStep(1)}
                 >
-                  <ChevronLeft size={12} strokeWidth={1.5} /> Back
+                  <ChevronLeft size={12} strokeWidth={1.5} /> {t('setupWizard.back')}
                 </button>
                 <button
                   className="flex items-center gap-1 px-4 py-2 text-xs font-semibold"
@@ -502,7 +523,7 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
                   }}
                   onClick={() => setStep(3)}
                 >
-                  Next <ChevronRight size={12} strokeWidth={1.5} />
+                  {t('setupWizard.next')} <ChevronRight size={12} strokeWidth={1.5} />
                 </button>
               </div>
             </div>
@@ -512,26 +533,26 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
           {step === 3 && (
             <div className="flex flex-col gap-4">
               <p className="text-xs" style={{ color: 'var(--text-secondary)', margin: 0 }}>
-                Review your configuration.
+                {t('setupWizard.reviewDescription')}
               </p>
               <div
                 className="flex flex-col gap-2 px-3 py-3"
                 style={{ background: 'var(--bg-elevated)', borderRadius: 4 }}
               >
                 {[
-                  { label: 'Base URL', value: baseUrl },
-                  { label: 'Default', value: defaultModel },
-                  { label: 'Opus', value: opusModel },
-                  { label: 'Sonnet', value: sonnetModel },
-                  { label: 'Haiku', value: haikuModel },
-                ].map(({ label, value }) => (
-                  <div key={label} className="flex items-center gap-2">
+                  { key: 'baseUrl', label: t('setupWizard.baseUrl'), value: baseUrl },
+                  { key: 'default', label: t('setupWizard.defaultShort'), value: defaultModel },
+                  { key: 'opus', label: t('setupWizard.opusShort'), value: opusModel },
+                  { key: 'sonnet', label: t('setupWizard.sonnetShort'), value: sonnetModel },
+                  { key: 'haiku', label: t('setupWizard.haikuShort'), value: haikuModel },
+                ].map(({ key, label, value }) => (
+                  <div key={key} className="flex items-center gap-2">
                     <span className="text-xs flex-shrink-0" style={{ color: 'var(--text-dim)', width: 60, fontWeight: 600 }}>
                       {label}
                     </span>
                     <span
                       className="text-xs truncate"
-                      style={{ color: 'var(--text-primary)', fontFamily: "'JetBrains Mono', 'Source Han Mono SC', monospace" }}
+                      style={{ color: 'var(--text-primary)', fontFamily: 'var(--font-code)' }}
                     >
                       {value || '—'}
                     </span>
@@ -551,7 +572,7 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
                   }}
                   onClick={() => setStep(2)}
                 >
-                  <ChevronLeft size={12} strokeWidth={1.5} /> Back
+                  <ChevronLeft size={12} strokeWidth={1.5} /> {t('setupWizard.back')}
                 </button>
                 <button
                   className="px-4 py-2 text-xs font-semibold"
@@ -567,7 +588,7 @@ function SetupWizardBody({ onComplete, onDismissed, active, panelRef, backdropRe
                   }}
                   onClick={handleFinish}
                 >
-                  {saving ? 'Saving...' : 'Finish Setup'}
+                  {saving ? t('setupWizard.saving') : t('setupWizard.finishSetup')}
                 </button>
               </div>
             </div>

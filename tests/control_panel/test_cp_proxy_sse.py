@@ -8,6 +8,7 @@ tests pin the two properties that make it usable for SSE: the whole body
 survives, and events arrive as they are produced rather than at the end.
 """
 
+import asyncio
 import json
 import threading
 import time
@@ -30,11 +31,22 @@ STALL_SECONDS = 1.5
 class _FakeRunner(BaseHTTPRequestHandler):
     """Stands in for the account's pod: emits an SSE run far larger than 8KB."""
 
+    requests = 0
+
     def do_POST(self):
+        type(self).requests += 1
         self.rfile.read(int(self.headers.get("content-length", 0) or 0))
         if self.headers.get("X-Priva-Runner-Token") != "minted-token":
             self.send_response(401)
             self.end_headers()
+            return
+        if "reject=1" in self.path:
+            detail = b'{"detail":"session is busy"}'
+            self.send_response(409)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(detail)))
+            self.end_headers()
+            self.wfile.write(detail)
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -56,6 +68,7 @@ class _FakeRunner(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def fake_runner():
+    _FakeRunner.requests = 0
     srv = HTTPServer(("127.0.0.1", 0), _FakeRunner)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield f"127.0.0.1:{srv.server_address[1]}"
@@ -63,7 +76,12 @@ def fake_runner():
 
 
 @pytest.fixture
-def client(monkeypatch, fake_runner):
+def wake_state():
+    return {"cold": False, "timeout": False}
+
+
+@pytest.fixture
+def client(monkeypatch, fake_runner, wake_state):
     """A real uvicorn server, with the EPP's steering preamble stubbed.
 
     Not TestClient: httpx's ASGI transport collects the whole response body
@@ -86,8 +104,18 @@ def client(monkeypatch, fake_runner):
     async def _wake(account_id):
         return fake_runner
 
+    async def _watch_wake(account_id, *, status_interval_seconds=2.0):
+        if wake_state["cold"]:
+            yield "waking", None
+            await asyncio.sleep(0.05)
+        if wake_state["timeout"]:
+            yield "timeout", None
+            return
+        yield "ready", fake_runner
+
     monkeypatch.setattr(auth, "authenticate_raw_token", _authenticate)
     monkeypatch.setattr(provisioner, "wake_and_wait", _wake)
+    monkeypatch.setattr(provisioner, "watch_wake", _watch_wake)
     monkeypatch.setattr(runner_token, "mint", lambda *a, **k: "minted-token")
 
     server = uvicorn.Server(
@@ -141,17 +169,80 @@ def test_stream_is_relayed_not_buffered(client):
     """
     started = time.monotonic()
     with _post_stream(client, "?slow=1") as res:
-        first = next(res.iter_lines())
+        lines = res.iter_lines()
+        for line in lines:
+            if line == "event: stream_init":
+                break
+        else:
+            pytest.fail("stream ended before stream_init")
         elapsed = time.monotonic() - started
 
-    assert first == "event: stream_init"
     assert elapsed < STALL_SECONDS / 2, f"first event took {elapsed:.2f}s — body was buffered"
 
 
 def test_sse_response_is_not_cacheable(client):
     with _post_stream(client) as res:
-        assert res.headers["cache-control"] == "no-cache"
+        assert res.headers["cache-control"] == "no-cache, no-transform"
         assert res.headers["x-accel-buffering"] == "no"
+        assert "x-priva-stream-version" not in res.headers
+        assert "x-priva-request-id" not in res.headers
+
+
+def test_warm_start_emits_ready_without_waking(client):
+    with _post_stream(client) as res:
+        body = "".join(res.iter_text())
+
+    assert 'data: {"state":"accepted"}' in body
+    assert '"state":"ready"' in body
+    assert '"state":"waking"' not in body
+    assert body.index('"state":"ready"') < body.index("event: stream_init")
+
+
+def test_cold_start_stays_on_one_response(client, wake_state):
+    """Lifecycle progress precedes the upstream run without a client retry."""
+    wake_state["cold"] = True
+    before = _FakeRunner.requests
+
+    with _post_stream(client) as res:
+        assert res.status_code == 200
+        body = "".join(res.iter_text())
+
+    assert body.index("event: stream_open") < body.index("event: sandbox_status")
+    assert 'data: {"state":"accepted"}' in body
+    assert '"state":"waking"' in body
+    assert '"state":"ready"' in body
+    assert body.index('"state":"ready"') < body.index("event: stream_init")
+    assert "event: result" in body
+    assert _FakeRunner.requests == before + 1
+
+
+def test_start_timeout_is_an_in_stream_terminal_error(client, wake_state):
+    wake_state.update(cold=True, timeout=True)
+    before = _FakeRunner.requests
+
+    with _post_stream(client) as res:
+        assert res.status_code == 200
+        body = "".join(res.iter_text())
+
+    assert "event: stream_open" in body
+    assert '"state":"waking"' in body
+    assert "event: stream_error" in body
+    assert '"code":"SANDBOX_START_TIMEOUT"' in body
+    assert "event: stream_init" not in body
+    assert _FakeRunner.requests == before
+
+
+def test_runner_rejection_is_reported_inside_the_open_stream(client):
+    with _post_stream(client, "?reject=1") as res:
+        assert res.status_code == 200
+        body = "".join(res.iter_text())
+
+    assert "event: stream_open" in body
+    assert '"state":"ready"' in body
+    assert "event: stream_error" in body
+    assert '"code":"RUN_REJECTED"' in body
+    assert '"status":409' in body
+    assert "event: result" not in body
 
 
 def test_non_sse_responses_are_relayed_too(client):

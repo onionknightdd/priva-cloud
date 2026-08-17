@@ -4,7 +4,9 @@ On user creation: ``ensure_tenant`` writes an AgentTenant CR (the operator
 reconciles it into a scale-to-zero Deployment + Service + PVC). On a runtime
 request: ``wake_and_wait`` patches spec.wake.requestedAt and polls the CR
 status until the operator reports the woken pod's IP — the endpoint the ext_proc
-EPP steers agentgateway to. Deterministic naming means no registry is needed.
+EPP steers agentgateway to. ``watch_wake`` exposes that same shared wake to a
+long-lived SSE response so callers can wait on one request. Deterministic naming
+means no registry is needed.
 """
 
 from __future__ import annotations
@@ -23,9 +25,11 @@ from priva_common.logging import get_app_logger
 logger = get_app_logger(__name__)
 
 # Per-account in-flight wake Tasks (coalescing). Concurrent cold requests for one account
-# await a single shared wake (one spec.wake patch, one poll loop) instead of each firing
-# their own. In-process / per-replica only: prod runs N EPP replicas, so this dedupes
-# within a replica — the operator's idempotent on_wake is the real cross-replica safety net.
+# await a single shared, full-duration wake (one spec.wake patch, one poll loop) instead of
+# each firing their own. Short-lived callers time out their own *wait* without cancelling
+# this task; a long-lived SSE caller can keep watching it. In-process / per-replica only:
+# prod runs N EPP replicas, so the operator's idempotent on_wake remains the real
+# cross-replica safety net.
 _wake_tasks: dict[str, "asyncio.Task[str | None]"] = {}
 _terminal_wake_tasks: dict[str, "asyncio.Task[str | None]"] = {}
 
@@ -870,12 +874,12 @@ async def _alive(pod_ip: str, port: int) -> bool:
 
 
 async def _drive_wake(account_id: str) -> str | None:
-    """Patch spec.wake once, then poll status until Running+podIP or ``wake_hold_seconds``.
+    """Patch spec.wake once, then poll until the pod is Ready or the full wake timeout.
 
-    Shared by all concurrent cold requests for one account (coalescing). Bounded by the
-    EPP hold (fast-503): on expiry it returns None — the caller 503s "waking, retry" while
-    the operator keeps driving the wake (its own wake_timeout_seconds), so the SPA's retry
-    lands warm. Blocking kube calls are off-loaded to threads so the event loop stays free.
+    The task is shared by fast-503 callers and long-lived SSE callers. The former stop
+    awaiting it after ``wake_hold_seconds`` without cancelling it; the latter keep the
+    original response open and surface progress until this full-duration task completes.
+    Blocking kube calls are off-loaded to threads so the event loop stays free.
     """
     s = get_settings()
     port = s.kubernetes.runner_service_port
@@ -885,12 +889,49 @@ async def _drive_wake(account_id: str) -> str | None:
         logger.warning("wake patch failed account={}: {}", account_id, exc)
         return None
 
-    deadline = time.monotonic() + float(s.kubernetes.wake_hold_seconds)
+    deadline = time.monotonic() + float(s.kubernetes.wake_timeout_seconds)
     while time.monotonic() < deadline:
         st = await asyncio.to_thread(_status, account_id)
         if st.get("phase") == "Running" and st.get("podIP"):
-            return f"{st['podIP']}:{port}"
+            # Status is operator-owned, but guard a stale/replaced pod exactly as the warm
+            # path does. This prevents an SSE lifecycle from announcing "ready" while the
+            # recorded address is not yet answering.
+            if await _alive(st["podIP"], port):
+                return f"{st['podIP']}:{port}"
         await asyncio.sleep(0.5)
+    return None
+
+
+def _ensure_wake_task(account_id: str) -> "asyncio.Task[str | None]":
+    """Return the account's shared full-duration wake task, creating it once."""
+    task = _wake_tasks.get(account_id)
+    if task is None or task.done():
+        task = asyncio.ensure_future(_drive_wake(account_id))
+        _wake_tasks[account_id] = task
+
+        # Clear our own entry when the wake finishes (success or failure) so the next cold
+        # request starts a fresh wake. The identity guard avoids clobbering a newer task.
+        def _cleanup(t: "asyncio.Task[str | None]", aid: str = account_id) -> None:
+            if _wake_tasks.get(aid) is t:
+                _wake_tasks.pop(aid, None)
+            if not t.cancelled():
+                exc = t.exception()  # retrieve detached-task failures after fast waiters leave
+                if exc is not None:
+                    logger.warning("shared wake task failed account={}: {}", aid, exc)
+
+        task.add_done_callback(_cleanup)
+    return task
+
+
+async def _warm_runner_endpoint(account_id: str) -> str | None:
+    """Return a verified warm endpoint, or None when a wake is required."""
+    s = get_settings()
+    port = s.kubernetes.runner_service_port
+    st = await asyncio.to_thread(_status, account_id)
+    if st.get("phase") == "Running" and st.get("podIP"):
+        if await _alive(st["podIP"], port):
+            return f"{st['podIP']}:{port}"
+        logger.info("warm-path liveness probe failed account={}; re-waking", account_id)
     return None
 
 
@@ -898,37 +939,52 @@ async def wake_and_wait(account_id: str) -> str | None:
     """Ensure the account's pod is awake; return the steer endpoint ``ip:port`` or None.
 
     Warm path trusts the operator-healed status.podIP but guards it with a fail-open
-    liveness probe; on probe failure (dead/replaced pod) it falls through to a coalesced
-    re-wake that returns the operator-healed fresh IP. None => the caller returns a
-    fast-503 "waking, retry".
+    liveness probe. Cold callers share one full-duration wake, but this API waits only
+    ``wake_hold_seconds`` before returning None so ext_proc and ordinary REST calls retain
+    their fast-503 contract. Timing out this waiter never cancels the shared wake task.
     """
     s = get_settings()
-    port = s.kubernetes.runner_service_port
+    endpoint = await _warm_runner_endpoint(account_id)
+    if endpoint:
+        return endpoint
 
-    # Warm path: trust status, but verify the pod is actually answering (#1/#2).
-    st = await asyncio.to_thread(_status, account_id)
-    if st.get("phase") == "Running" and st.get("podIP"):
-        if await _alive(st["podIP"], port):
-            return f"{st['podIP']}:{port}"
-        logger.info("warm-path liveness probe failed account={}; re-waking", account_id)
+    task = _ensure_wake_task(account_id)
+    try:
+        return await asyncio.wait_for(
+            asyncio.shield(task), timeout=float(s.kubernetes.wake_hold_seconds))
+    except asyncio.TimeoutError:
+        return None
 
-    # Cold / dead path: coalesce concurrent wakes for the same account onto one Task.
-    task = _wake_tasks.get(account_id)
-    if task is None or task.done():
-        task = asyncio.ensure_future(_drive_wake(account_id))
-        _wake_tasks[account_id] = task
 
-        # Clear our own entry when the wake finishes (success or failure) so the next cold
-        # request starts a fresh wake. The guard avoids clobbering a newer task.
-        def _cleanup(t: "asyncio.Task[str | None]", aid: str = account_id) -> None:
-            if _wake_tasks.get(aid) is t:
-                _wake_tasks.pop(aid, None)
+async def watch_wake(account_id: str, *, status_interval_seconds: float = 2.0):
+    """Yield ``(state, endpoint)`` while one shared wake progresses.
 
-        task.add_done_callback(_cleanup)
+    ``state`` is ``ready`` for an already-warm or newly-ready pod, ``waking`` while the
+    operator is bringing it up, and ``timeout`` when the full wake budget expires. The
+    iterator never asks its caller to resubmit the request; it is intended to feed status
+    events into the same SSE response that will later relay the agent run.
+    """
+    endpoint = await _warm_runner_endpoint(account_id)
+    if endpoint:
+        yield "ready", endpoint
+        return
 
-    # shield: a cancelled awaiter (e.g. the gateway dropped the stream) must not cancel the
-    # shared wake out from under the other coalesced callers.
-    return await asyncio.shield(task)
+    task = _ensure_wake_task(account_id)
+    yield "waking", None
+    interval = max(0.1, float(status_interval_seconds))
+    while not task.done():
+        try:
+            endpoint = await asyncio.wait_for(asyncio.shield(task), timeout=interval)
+            break
+        except asyncio.TimeoutError:
+            yield "waking", None
+    else:
+        endpoint = await asyncio.shield(task)
+
+    if endpoint:
+        yield "ready", endpoint
+    else:
+        yield "timeout", None
 
 
 def _patch_terminal_wake(account_id: str) -> None:
